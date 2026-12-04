@@ -4,6 +4,7 @@ import pymysql
 from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.api.realtime import hub
 from app.api.sessions import get_session
 from app.db.connection import get_connection
 
@@ -175,6 +176,15 @@ def send_request(
             if not committed:
                 connection.rollback()
             connection.close()
+
+    hub.publish(
+        [sender, recipient],
+        {
+            "type": "message_request",
+            "result": result,
+            "contact_user_id": recipient,
+        },
+    )
 
     return {"result": result}
 
@@ -397,6 +407,24 @@ def respond_to_request(
 
                 result = "declined"
 
+            notification_type = (
+                "message_request_accepted"
+                if result == "accepted"
+                else "message_request_declined"
+            )
+            notification_message = (
+                "Your message request was accepted."
+                if result == "accepted"
+                else "Your message request was declined."
+            )
+            cursor.execute(
+                """
+                INSERT INTO notifications (user_id, notification_type, message)
+                VALUES (%s, %s, %s)
+                """,
+                (sender, notification_type, notification_message),
+            )
+
         connection.commit()
         committed = True
 
@@ -412,6 +440,16 @@ def respond_to_request(
             if not committed:
                 connection.rollback()
             connection.close()
+
+    hub.publish(
+        [sender, recipient],
+        {
+            "type": "message_request",
+            "result": result,
+            "contact_user_id": sender,
+        },
+    )
+    hub.publish([sender], {"type": "notification"})
 
     return {"result": result}
 
@@ -583,6 +621,14 @@ def block_user(
                 (low, high),
             )
 
+            cursor.execute(
+                """
+                INSERT INTO notifications (user_id, notification_type, message)
+                VALUES (%s, %s, %s)
+                """,
+                (target_user_id, "user_blocked", "You were blocked."),
+            )
+
         connection.commit()
         committed = True
 
@@ -598,6 +644,15 @@ def block_user(
             if not committed:
                 connection.rollback()
             connection.close()
+
+    hub.publish(
+        [user_id, target_user_id],
+        {
+            "type": "relationship_update",
+            "contact_user_id": target_user_id,
+        },
+    )
+    hub.publish([target_user_id], {"type": "notification"})
 
     return {"result": "blocked"}
 
@@ -647,6 +702,14 @@ def unblock_user(
                 (user_id, target_user_id),
             )
 
+            cursor.execute(
+                """
+                INSERT INTO notifications (user_id, notification_type, message)
+                VALUES (%s, %s, %s)
+                """,
+                (target_user_id, "user_unblocked", "You were unblocked."),
+            )
+
         connection.commit()
         committed = True
 
@@ -662,5 +725,14 @@ def unblock_user(
             if not committed:
                 connection.rollback()
             connection.close()
+
+    hub.publish(
+        [user_id, target_user_id],
+        {
+            "type": "relationship_update",
+            "contact_user_id": target_user_id,
+        },
+    )
+    hub.publish([target_user_id], {"type": "notification"})
 
     return {"result": "unblocked"}
